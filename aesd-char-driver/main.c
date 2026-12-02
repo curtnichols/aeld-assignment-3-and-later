@@ -11,31 +11,65 @@
  *
  */
 
+#include "aesdchar.h"
+
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/printk.h>
 #include <linux/types.h>
 #include <linux/cdev.h>
 #include <linux/fs.h> // file_operations
-#include "aesdchar.h"
+#include <linux/minmax.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
+
 int aesd_major =   0; // use dynamic major
 int aesd_minor =   0;
 
-MODULE_AUTHOR("Your Name Here"); /** TODO: fill in your name **/
+MODULE_AUTHOR("Curt Nichols"); /** TODOx: fill in your name **/
 MODULE_LICENSE("Dual BSD/GPL");
 
 struct aesd_dev aesd_device;
 
-int aesd_open(struct inode *inode, struct file *filp)
+static void create_buffer_entry(
+    struct aesd_buffer_entry *entry,
+    const char *value,
+    size_t size)
+{
+    entry->size = size;
+    entry->buffptr = kmalloc(size, GFP_KERNEL);
+}
+
+static inline void free_buffer_entry(struct aesd_buffer_entry *entry) 
+{
+    kfree(entry->buffptr);
+    memset(entry, 0, sizeof(*entry));
+}
+
+static void free_all_buffer_entries(struct aesd_circular_buffer *buffer)
+{
+    uint8_t index;
+    struct aesd_buffer_entry *entry;
+    
+    AESD_CIRCULAR_BUFFER_FOREACH(entry,buffer,index) {
+        free_buffer_entry(entry);
+   }
+ }
+
+static int aesd_open(struct inode *inode, struct file *filp)
 {
     PDEBUG("open");
-    /**
-     * TODO: handle open
-     */
+
+	struct aesd_dev *dev;
+
+	dev = container_of(inode->i_cdev, struct aesd_dev, cdev);
+	filp->private_data = &aesd_device;
+    
     return 0;
 }
 
-int aesd_release(struct inode *inode, struct file *filp)
+static int aesd_release(struct inode *inode, struct file *filp)
 {
     PDEBUG("release");
     /**
@@ -44,18 +78,50 @@ int aesd_release(struct inode *inode, struct file *filp)
     return 0;
 }
 
-ssize_t aesd_read(struct file *filp, char __user *buf, size_t count,
+static ssize_t aesd_read(struct file *filp, char __user *buf, size_t count,
                 loff_t *f_pos)
 {
     ssize_t retval = 0;
     PDEBUG("read %zu bytes with offset %lld",count,*f_pos);
-    /**
-     * TODO: handle read
-     */
+
+    struct aesd_dev *dev = filp->private_data;
+    struct aesd_circular_buffer *pbuffer = &dev->state.buffer;
+
+    retval = mutex_lock_interruptible(&dev->state.mutex);
+    if (retval) goto no_lock;
+
+    // struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos(
+    //      struct aesd_circular_buffer *buffer,
+    //      size_t char_offset, size_t *entry_offset_byte_rtn );
+
+    ssize_t entry_offset;
+
+    struct aesd_buffer_entry *pentry =
+        aesd_circular_buffer_find_entry_offset_for_fpos(
+            pbuffer,
+            *f_pos,
+            &entry_offset);
+    ssize_t available = pentry->size - entry_offset;
+    if (available <= 0) {
+        retval = 0;
+    }
+    else {
+        count = min(count, available);
+        unsigned long cb_not_copied =
+            copy_to_user(buf, pentry->buffptr + entry_offset, count);
+        ssize_t copied = count - cb_not_copied;
+
+        *f_pos = *f_pos - copied;
+        retval = copied;
+    }
+
+    mutex_unlock(&dev->state.mutex);
+
+no_lock:
     return retval;
 }
 
-ssize_t aesd_write(struct file *filp, const char __user *buf, size_t count,
+static ssize_t aesd_write(struct file *filp, const char __user *buf, size_t count,
                 loff_t *f_pos)
 {
     ssize_t retval = -ENOMEM;
@@ -65,6 +131,7 @@ ssize_t aesd_write(struct file *filp, const char __user *buf, size_t count,
      */
     return retval;
 }
+
 struct file_operations aesd_fops = {
     .owner =    THIS_MODULE,
     .read =     aesd_read,
@@ -87,9 +154,21 @@ static int aesd_setup_cdev(struct aesd_dev *dev)
     return err;
 }
 
+static int aesd_state_init(aesd_state_t *state)
+{
+    aesd_circular_buffer_init(&state->buffer);
+    mutex_init(&state->mutex);
+    return 0;
+}
 
+static int aesd_state_clean_up(aesd_state_t *state)
+{
+    mutex_destroy(&state->mutex);
+    free_all_buffer_entries(&state->buffer);
+    return 0;
+}
 
-int aesd_init_module(void)
+static int aesd_init_module(void)
 {
     dev_t dev = 0;
     int result;
@@ -103,28 +182,30 @@ int aesd_init_module(void)
     memset(&aesd_device,0,sizeof(struct aesd_dev));
 
     /**
-     * TODO: initialize the AESD specific portion of the device
+     * TODOx: initialize the AESD specific portion of the device
      */
 
+    aesd_state_init(&aesd_device.state);
     result = aesd_setup_cdev(&aesd_device);
 
     if( result ) {
+        aesd_state_clean_up(&aesd_device.state);
         unregister_chrdev_region(dev, 1);
     }
     return result;
 
 }
 
-void aesd_cleanup_module(void)
+static void aesd_cleanup_module(void)
 {
     dev_t devno = MKDEV(aesd_major, aesd_minor);
 
     cdev_del(&aesd_device.cdev);
 
     /**
-     * TODO: cleanup AESD specific poritions here as necessary
+     * TODOx: cleanup AESD specific portions here as necessary
      */
-
+    aesd_state_clean_up(&aesd_device.state);
     unregister_chrdev_region(devno, 1);
 }
 
