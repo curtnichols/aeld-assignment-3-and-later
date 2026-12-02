@@ -58,6 +58,8 @@ struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos(
     size_t entry_offset = 0;
     size_t remaining_char_offset = char_offset;
 
+    *entry_offset_byte_rtn = 0;
+
     while (entry_offset < entries_available) {
         int idx = (buffer->out_offs + entry_offset) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
         log_find_idx(idx);
