@@ -8,6 +8,11 @@
 #ifndef AESD_CHAR_DRIVER_AESDCHAR_H_
 #define AESD_CHAR_DRIVER_AESDCHAR_H_
 
+#include "aesd-circular-buffer.h"
+
+#include <linux/cdev.h>
+#include <linux/mutex.h>
+
 #define AESD_DEBUG 1  //Remove comment on this line to enable debug
 
 #undef PDEBUG             /* undef it, just in case */
@@ -23,11 +28,18 @@
 #  define PDEBUG(fmt, args...) /* not debugging: nothing */
 #endif
 
-struct aesd_dev
+typedef struct aesd_state
 {
     /**
-     * TODO: Add structure(s) and locks needed to complete assignment requirements
+     * TODOx: Add structure(s) and locks needed to complete assignment requirements
      */
+    struct aesd_circular_buffer buffer;
+    struct mutex mutex;
+} aesd_state_t;
+
+struct aesd_dev
+{
+    aesd_state_t state;
     struct cdev cdev;     /* Char device structure      */
 };
 
