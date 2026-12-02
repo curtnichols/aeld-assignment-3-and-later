@@ -18,7 +18,12 @@
 #include <netdb.h>
 
 #define LOG(s) printf("aesdsocket: %s\n", (s))
+
+#ifdef USE_AESD_CHAR_DEVICE
+#define OUTPUT_FILE_PATH "/dev/aesdchar"
+#else
 #define OUTPUT_FILE_PATH "/var/tmp/aesdsocketdata"
+#endif
 
 sig_atomic_t quitForSignal = 0;
 
@@ -136,7 +141,7 @@ int process_a_connection(
                 S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
             if (outfile == -1) {
                 perror("Couldn't open output file");
-                syslog(LOG_ERR, "Couldn't open output file %s", OUTPUT_FILE_PATH);
+                syslog(LOG_ERR, "Couldn't open output to %s", OUTPUT_FILE_PATH);
                 goto cant_open_output;
             }
 
@@ -231,6 +236,8 @@ int start_connection_handler(
     }
 }
 
+#ifndef USE_AESD_CHAR_DEVICE
+
 typedef struct {
     pthread_mutex_t *output_mutex;
     pthread_mutex_t *thread_mutex;
@@ -289,7 +296,7 @@ static void *timestamp_thread_proc(void *pargs) {
                         S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
                         
                     if (outfile == -1) {
-                        syslog(LOG_ERR, "Couldn't open output file %s: %m", OUTPUT_FILE_PATH);
+                        syslog(LOG_ERR, "Couldn't open output to %s: %m", OUTPUT_FILE_PATH);
                     }
                     else {
                         if (write(outfile, "timestamp: ", 11) > 0) {
@@ -325,6 +332,8 @@ void init_timestamp_condition(pthread_cond_t *pcond) {
     pthread_cond_init(pcond, &attr);
     pthread_condattr_destroy(&attr);
 }
+
+#endif
 
 static void signal_handler(int signo, siginfo_t *info, void *context) {
     quitForSignal = 1;
@@ -434,6 +443,7 @@ int main(int argc, char *argv[]) {
     openlog("aesdsocket", LOG_PID, LOG_DAEMON);
     syslog(LOG_INFO, "Daemon initialized and logging to syslog");
 
+#ifndef USE_AESD_CHAR_DEVICE 
     pthread_cond_t timestamp_condition;
     init_timestamp_condition(&timestamp_condition);
 
@@ -450,6 +460,7 @@ int main(int argc, char *argv[]) {
         syslog(LOG_ERR, "%s", msg);
         return 1;
     }
+#endif
 
     int result;
     do {
@@ -461,8 +472,10 @@ int main(int argc, char *argv[]) {
     pthread_mutex_destroy(&output_mutex);
     pthread_mutex_destroy(&thread_mutex);
 
+#ifndef USE_AESD_CHAR_DEVICE    
     stop_timestamp_thread(timestamp_thread, ptimestamp_data);
     free(ptimestamp_data);
+#endif
 
     while (!SLIST_EMPTY(&chatlist_head))
     {
@@ -472,7 +485,9 @@ int main(int argc, char *argv[]) {
     }
 
     if (quitForSignal) {
+#ifndef USE_AESD_CHAR_DEVICE
         remove(OUTPUT_FILE_PATH);
+#endif
         syslog(LOG_INFO, "Caught signal, exiting");
     }
 
