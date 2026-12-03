@@ -114,11 +114,11 @@ static int build_command(
                 size_t input_used = (pLF - *input) + 1;
                 memcpy(pdest, *input, input_used);
 
-                *pcommand_size = (pLF - pbuilder->pbuffer) + 1;
+                pbuilder->content_size += input_used;
+                pbuilder->command_size = pbuilder->content_size;
+                *pcommand_size = pbuilder->command_size;
                 *input += input_used;
                 *count -= input_used;
-                pbuilder->content_size += input_used;
-                pbuilder->command_size = *pcommand_size;
                 retval = 0;
             }
             else {
