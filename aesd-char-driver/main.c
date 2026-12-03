@@ -12,6 +12,7 @@
  */
 
 #include "aesdchar.h"
+#include "pdebug.h"
 
 #include <linux/module.h>
 #include <linux/init.h>
@@ -32,13 +33,14 @@ MODULE_LICENSE("Dual BSD/GPL");
 
 struct aesd_dev aesd_device;
 
-static void create_buffer_entry(
+static void init_buffer_entry(
     struct aesd_buffer_entry *entry,
     const char *value,
     size_t size)
 {
     entry->size = size;
     entry->buffptr = kmalloc(size, GFP_KERNEL);
+    memcpy((void*)entry->buffptr, value, size);
 }
 
 static inline void free_buffer_entry(struct aesd_buffer_entry *entry) 
@@ -57,6 +59,63 @@ static void free_all_buffer_entries(struct aesd_circular_buffer *buffer)
    }
  }
 
+/*
+ * Returns: <0 on failure, 0 on success, >0 on continuation
+ */
+static int build_command(
+    struct aesd_state *pstate,
+    const char __user *input,
+    size_t count,
+    size_t *pcommand_size)
+{
+    int retval;
+    *pcommand_size = 0;
+
+    if (count == 0) {
+        retval = 1;
+    }
+    else {
+        aesd_command_builder_t *pbuilder = &pstate->command_builder;
+
+        ssize_t available = pbuilder->capacity - pbuilder->content_size;
+        if (available <= count) {
+            retval = -ENOMEM;
+        }
+        else {
+            char *pdest = pbuilder->pbuffer + pbuilder->content_size;
+            unsigned long cb_not_copied = copy_from_user(pdest, input, count);
+
+            if (cb_not_copied == 0) {
+                pbuilder->content_size += count;
+
+                const char *pLF = strnchr(pdest, count, '\n');
+                if (pLF) {
+                    *pcommand_size = (pdest - pbuilder->pbuffer) + 1;
+                    retval = 0;
+                }
+                else {
+                    retval = 1;
+                }
+            }
+            else {
+                retval = -1;
+            }
+        }
+    }
+
+    return retval;
+}
+
+static void clear_command(struct aesd_state *pstate) {
+    aesd_command_builder_t *pbuilder = &pstate->command_builder;
+
+    size_t cb_to_move = pbuilder->content_size - pbuilder->command_size;
+    memmove(pbuilder->pbuffer, pbuilder->pbuffer + pbuilder->command_size, cb_to_move);
+    pbuilder->pbuffer[cb_to_move] = '\0';
+
+    pbuilder->content_size -= pbuilder->command_size;
+}
+
 static int aesd_open(struct inode *inode, struct file *filp)
 {
     PDEBUG("open");
@@ -69,12 +128,16 @@ static int aesd_open(struct inode *inode, struct file *filp)
     return 0;
 }
 
+static void aesd_cleanup_module(void);
+
 static int aesd_release(struct inode *inode, struct file *filp)
 {
     PDEBUG("release");
     /**
-     * TODO: handle release
+     * TODOx: handle release
      */
+    aesd_cleanup_module();
+
     return 0;
 }
 
@@ -89,10 +152,6 @@ static ssize_t aesd_read(struct file *filp, char __user *buf, size_t count,
 
     retval = mutex_lock_interruptible(&dev->state.mutex);
     if (retval) goto no_lock;
-
-    // struct aesd_buffer_entry *aesd_circular_buffer_find_entry_offset_for_fpos(
-    //      struct aesd_circular_buffer *buffer,
-    //      size_t char_offset, size_t *entry_offset_byte_rtn );
 
     ssize_t entry_offset;
 
@@ -116,8 +175,10 @@ static ssize_t aesd_read(struct file *filp, char __user *buf, size_t count,
     }
 
     mutex_unlock(&dev->state.mutex);
+    return retval;
 
 no_lock:
+    PDEBUG("read: lock failed");
     return retval;
 }
 
@@ -126,9 +187,34 @@ static ssize_t aesd_write(struct file *filp, const char __user *buf, size_t coun
 {
     ssize_t retval = -ENOMEM;
     PDEBUG("write %zu bytes with offset %lld",count,*f_pos);
-    /**
-     * TODO: handle write
-     */
+
+    struct aesd_dev *dev = filp->private_data;
+    struct aesd_circular_buffer *pbuffer = &dev->state.buffer;
+
+    retval = mutex_lock_interruptible(&dev->state.mutex);
+    if (retval) goto no_lock;
+
+    size_t command_size;
+    retval = build_command(&dev->state, buf, count, &command_size);
+    if (retval == 0) {
+        // copy full command
+        struct aesd_buffer_entry entry;
+        init_buffer_entry(&entry, dev->state.command_builder.pbuffer, command_size);
+        aesd_circular_buffer_add_entry(pbuffer, &entry); // yields ownership to callee
+
+        clear_command(&dev->state);
+
+        retval = count;
+    }
+    else if (retval > 0) {
+        retval = 0;
+    }
+
+    mutex_unlock(&dev->state.mutex);
+    return retval;
+
+no_lock:
+    PDEBUG("write: lock failed");
     return retval;
 }
 
@@ -158,13 +244,26 @@ static int aesd_state_init(aesd_state_t *state)
 {
     aesd_circular_buffer_init(&state->buffer);
     mutex_init(&state->mutex);
+    size_t command_buffer_size = 4000;
+    state->command_builder.capacity = command_buffer_size;
+    state->command_builder.content_size = 0;
+    state->command_builder.command_size = 0;
+    state->command_builder.pbuffer = kmalloc(command_buffer_size, GFP_KERNEL);
+    if (!state->command_builder.pbuffer) goto nomem;
+
     return 0;
+
+nomem:
+    mutex_destroy(&state->mutex);
+    return -ENOMEM;
 }
 
 static int aesd_state_clean_up(aesd_state_t *state)
 {
     mutex_destroy(&state->mutex);
     free_all_buffer_entries(&state->buffer);
+    kfree(state->command_builder.pbuffer);
+
     return 0;
 }
 

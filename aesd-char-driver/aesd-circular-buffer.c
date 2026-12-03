@@ -10,12 +10,14 @@
 
 #ifdef __KERNEL__
 #include <linux/string.h>
+#include <linux/slab.h>
 #else
 #include <string.h>
 #include <stdio.h>
 #endif
 
 #include "aesd-circular-buffer.h"
+#include "pdebug.h"
 
 static inline void log_find(
     struct aesd_circular_buffer *buffer,
@@ -88,6 +90,15 @@ static inline void log_add_entry(
 #endif    
 }
 
+static inline void free_entry(struct aesd_buffer_entry *pentry)
+{
+#ifdef __KERNEL__
+        kfree(pentry->buffptr);
+        pentry->buffptr = NULL;
+        pentry->size = 0;
+#endif // __KERNEL__
+}
+
 /**
 * Adds entry @param add_entry to @param buffer in the location specified in buffer->in_offs.
 * If the buffer was already full, overwrites the oldest entry and advances buffer->out_offs to the
@@ -99,7 +110,13 @@ void aesd_circular_buffer_add_entry(struct aesd_circular_buffer *buffer, const s
 {
     struct aesd_buffer_entry *entries = buffer->entry;
 
-    memcpy(&entries[buffer->in_offs], add_entry, sizeof(*add_entry));
+    // Free the entry before filling it. We don't need to check for full.
+    // Before we're full, the entry we're filling isn't in use, so freeing
+    // it is fair game. Once all entries are full, checking for full before
+    // free is lost time.
+    free_entry(&entries[buffer->in_offs]);
+
+    entries[buffer->in_offs] = *add_entry;
 
     // Always advance "in"
     buffer->in_offs = (buffer->in_offs + 1) % AESDCHAR_MAX_WRITE_OPERATIONS_SUPPORTED;
