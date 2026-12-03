@@ -1,3 +1,5 @@
+USE_AESD_CHAR_DEVICE=1
+
 CROSS_COMPILE ?=
 # Suggested command-line variable: aarch64-none-linux-gnu-
 
@@ -14,7 +16,7 @@ TARGET = $(BIN_DIR)/aesdsocket
 SRCS = $(wildcard $(SRC_DIR)/*.c)
 OBJS = $(patsubst $(SRC_DIR)/%.c, $(OBJ_DIR)/%.o, $(SRCS))
 
-CFLAGS += -g -Wall -Werror
+CFLAGS += -g -Wall -Werror -DUSE_AESD_CHAR_DEVICE=$(USE_AESD_CHAR_DEVICE)
 #CFLAGS += -g -Wall -Werror -fsanitize=address
 
 LDFLAGS ?=
